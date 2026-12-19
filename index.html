@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>GAMELOOP</title>
+<meta name="claude:search" content="GAMELOOP: piattaforma senza scopo di lucro in stile Netflix per far girare i giochi da tavolo tra persone, con recensioni dopo ogni scambio o tavolo: ludoteca personale, catalogo con righe scorrevoli, richieste di prestito, chat private cifrate end-to-end, verifica email, tavoli dal vivo con iscrizioni e chat di gruppo, dati e copertine da BoardGameGeek, interfaccia in italiano e inglese. Tema scuro con accento ambra. Per ora solo Padova e dintorni. In modalità demo i dati sono salvati nel browser.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script>
+/* ===== CONFIGURAZIONE: incolla qui l'URL dell'app web Apps Script (termina con /exec). Vuoto = modalità demo ===== */
+/* CONTATTO: la tua email, mostrata in Impostazioni per segnalazioni e richieste sui dati personali */
+window.CONFIG = {
+  API_URL: "https://script.google.com/macros/s/AKfycbzvAQeb0Yw5QoRlZIIKG594s6YjolcnBVKiVJv55_bJLdjJE9CssfAPqgw1UayLAMKzYQ/exec",
+  NOME: "GAMELOOP",
+  CONTATTO: "riccardogiacomel@gmail.com",
+  /* ===== TESTO SOTTO IL TITOLO IN HOMEPAGE: modificalo come vuoi (uno per lingua) ===== */
+  DESCRIZIONE: {
+    it: "Il ricircolo dei giochi da tavolo, a Padova e dintorni.",
+    en: "Board games kept in circulation, in Padua and surroundings."
+  }
+};
+</script>
+</head>
+<body>
+<header class="nav" id="nav">
+  <button class="brand" id="brandBtn" data-act="nav" data-v="home"></button>
+  <nav class="links" id="links"></nav>
+  <div class="tools">
+    <div class="search hide" id="search">
+      <button class="ibtn" data-act="search" aria-label="Search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
+      <input id="q" type="search" autocomplete="off">
+    </div>
+    <div class="lang" id="lang"><button data-act="lang" data-l="it">IT</button><button data-act="lang" data-l="en">EN</button></div>
+    <button class="avatar hide" id="avatar" data-act="menu"></button>
+  </div>
+  <div class="menu hide" id="menu"></div>
+</header>
+<main id="main"></main>
+<footer class="foot" id="foot"></footer>
+<nav class="bottom" id="bottom"></nav>
+<div class="demo hide" id="demo"></div>
+<dialog id="dlg"></dialog>
+<div id="toasts" aria-live="polite"></div>
+<script src="i18n.js"></script>
+<script src="core.js"></script>
+<script src="crypto.js"></script>
+<script src="demo.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

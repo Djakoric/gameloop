@@ -7,7 +7,7 @@
 
   const TABLES = {
     Utenti: ['id', 'email', 'nome', 'citta', 'sale', 'hash', 'verificato', 'pubkey', 'chiave_pw', 'chiave_rec', 'avatar', 'creato'],
-    Giochi: ['id', 'bgg_id', 'titolo', 'anno', 'descrizione', 'giocatori_min', 'giocatori_max', 'durata', 'eta', 'categorie', 'copertina', 'voto', 'creato'],
+    Giochi: ['id', 'bgg_id', 'titolo', 'anno', 'descrizione', 'giocatori_min', 'giocatori_max', 'durata', 'eta', 'categorie', 'copertina', 'voto', 'creato', 'descrizione_it'],
     Copie: ['id', 'utente_id', 'gioco_id', 'stato', 'note', 'creato'],
     Prestiti: ['id', 'copia_id', 'richiedente_id', 'dal', 'al', 'stato', 'note', 'creato', 'aggiornato'],
     Messaggi: ['id', 'canale', 'mittente_id', 'testo', 'tipo', 'creato'],
@@ -88,7 +88,22 @@
    * }
    */
   function createApi(env) {
-    const S = env.store, cfg = env.config;
+    /* Memoria per richiesta: ogni tabella viene letta dal Foglio al massimo una volta (la lettura è la parte lenta).
+     * Si svuota a ogni richiesta, a ogni scrittura sulla tabella e quando si entra nel lock (dati freschi). */
+    const raw = env.store, memo = {};
+    const clearMemo = () => { Object.keys(memo).forEach(k => { delete memo[k]; }); };
+    const S = {
+      all: (t, from) => {
+        if (memo[t]) return memo[t].filter(o => !from || o._row >= from).map(o => Object.assign({}, o));
+        if (from && from > 2) return raw.all(t, from);
+        memo[t] = raw.all(t, from); return memo[t].map(o => Object.assign({}, o));
+      },
+      add: (t, o) => { delete memo[t]; return raw.add(t, o); },
+      set: (t, o) => { delete memo[t]; return raw.set(t, o); },
+      del: (t, o) => { delete memo[t]; return raw.del(t, o); },
+      lock: fn => raw.lock(() => { clearMemo(); return fn(); })
+    };
+    const cfg = env.config;
     const all = (t, from) => S.all(t, from);
     const find = (t, fn) => all(t).filter(fn)[0] || null;
 
@@ -225,7 +240,7 @@
 
     /* ----- giochi ----- */
     const gameView = g => ({
-      id: g.id, bggId: g.bgg_id ? String(g.bgg_id) : null, titolo: g.titolo, anno: Number(g.anno) || null, descrizione: g.descrizione || '',
+      id: g.id, bggId: g.bgg_id ? String(g.bgg_id) : null, titolo: g.titolo, anno: Number(g.anno) || null,
       giocatoriMin: Number(g.giocatori_min) || null, giocatoriMax: Number(g.giocatori_max) || null, durata: Number(g.durata) || null,
       eta: Number(g.eta) || null, categorie: g.categorie ? String(g.categorie).split('|') : [], copertina: g.copertina || '', voto: Number(g.voto) || null
     });
@@ -263,6 +278,26 @@
       if (q.length < 2) return { risultati: [] };
       if (!env.bgg || !env.bgg.enabled) fail('bgg_unavailable');
       return { risultati: env.bgg.search(q) };
+    }
+
+    /** Scheda di un gioco: dati, voto BGG, descrizione (tradotta in italiano al primo accesso e poi salvata) e copie prestabili. */
+    function gameInfo(u, d) {
+      const g = find('Giochi', x => x.id === String(d.id || ''));
+      if (!g) fail('not_found');
+      const it = String(d.lang || 'it') === 'it';
+      let desc = g.descrizione || '';
+      if (it && g.bgg_id && desc) {
+        if (g.descrizione_it) desc = g.descrizione_it;
+        else if (env.translate) {
+          let tr = ''; try { tr = String(env.translate(desc) || '').trim(); } catch (e) { tr = ''; }
+          if (tr) { desc = tr; S.lock(() => { const x = find('Giochi', y => y.id === g.id); if (x) { x.descrizione_it = tr; S.set('Giochi', x); } }); }
+        }
+      }
+      const utenti = byId(all('Utenti')), occ = occupancy();
+      const copie = all('Copie').filter(c => c.gioco_id === g.id && c.stato === 'prestito' && utenti[c.utente_id])
+        .map(c => ({ id: c.id, proprietario: mini(utenti[c.utente_id]), mia: c.utente_id === u.id, note: c.note || '', creato: c.creato, occupato: occ[c.id] || [] }));
+      const mia = all('Copie').find(c => c.gioco_id === g.id && c.utente_id === u.id);
+      return { gioco: Object.assign(gameView(g), { descrizione: desc, tradotta: desc !== (g.descrizione || '') }), copie, miaPrivata: !!(mia && mia.stato !== 'prestito') };
     }
 
     /* ----- ludoteca personale ----- */
@@ -338,7 +373,24 @@
         const copie = per[g.id];
         return Object.assign(gameView(g), { copie, aggiunto: copie.reduce((m, c) => (c.creato > m ? c.creato : m), '') });
       }).sort((a, b) => String(a.titolo).localeCompare(String(b.titolo), 'it'));
-      return { giochi, config: { maxGiorni: cfg.maxGiorni, maxAttive: cfg.maxAttive, bgg: !!(env.bgg && env.bgg.enabled) } };
+      return { giochi, prestiti: circolo(u), config: { maxGiorni: cfg.maxGiorni, maxAttive: cfg.maxAttive, bgg: !!(env.bgg && env.bgg.enabled) } };
+    }
+
+    /** Bacheca della home: prestiti in corso (confermati o ritirati) e conclusi negli ultimi 30 giorni. Visibile solo agli iscritti. */
+    function circolo(u) {
+      const copie = byId(all('Copie')), giochi = byId(all('Giochi')), utenti = byId(all('Utenti'));
+      const taglio = new Date(Date.parse(env.now()) - 30 * 864e5).toISOString();
+      const vista = p => {
+        const c = copie[p.copia_id], g = c && giochi[c.gioco_id], pre = c && utenti[c.utente_id], ric = utenti[p.richiedente_id];
+        if (!g || !pre || !ric) return null;
+        return { id: p.id, gioco: { id: g.id, titolo: g.titolo, copertina: g.copertina || '' }, prestatore: mini(pre), richiedente: mini(ric), dal: p.dal, al: p.al,
+          stato: p.stato, tardivo: p.stato === 'ritirata' && p.al < env.today(), mio: pre.id === u.id || ric.id === u.id, chiuso: p.aggiornato || '' };
+      };
+      const prest = all('Prestiti');
+      return {
+        inCorso: prest.filter(p => p.stato === 'confermata' || p.stato === 'ritirata').sort((a, b) => (a.al < b.al ? -1 : 1)).map(vista).filter(Boolean).slice(0, 30),
+        conclusi: prest.filter(p => p.stato === 'restituita' && String(p.aggiornato || '') >= taglio).sort((a, b) => (a.aggiornato < b.aggiornato ? 1 : -1)).map(vista).filter(Boolean).slice(0, 12)
+      };
     }
 
     /* ----- messaggi ----- */
@@ -503,7 +555,7 @@
       const indirizzo = str(d.indirizzo, 160); if (indirizzo.length < 5) fail('address_required');
       if (!isDateTime(quando)) fail('dates_invalid');
       if (quando < env.nowLocal()) fail('event_past');
-      if (!(posti >= 2 && posti <= 30)) fail('seats_invalid');
+      if (!(posti >= 1 && posti <= 20)) fail('seats_invalid');
       const chiave = String(d.chiave || '');
       if (!chiave || chiave.length > 2000) fail('bad_request');
       let g0 = null;
@@ -519,6 +571,36 @@
         S.add('Iscrizioni', { id: env.uuid(), evento_id: e.id, utente_id: u.id, creato: env.now() });
         S.add('ChiaviEvento', { id: e.id + '|' + u.id, evento_id: e.id, utente_id: u.id, chiave, da: u.id, creato: env.now() });
         return { id: e.id };
+      });
+    }
+    /** Modifica di un tavolo: solo l'organizzatore. I partecipanti vengono avvisati in chat (e per email se cambiano data o luogo). */
+    function eventUpdate(u, d) {
+      const posti = parseInt(d.posti, 10), luogo = str(d.luogo, 120), indirizzo = str(d.indirizzo, 160), quando = String(d.quando || '');
+      if (!luogo) fail('place_required');
+      if (indirizzo.length < 5) fail('address_required');
+      if (!isDateTime(quando)) fail('dates_invalid');
+      if (!(posti >= 1 && posti <= 20)) fail('seats_invalid');
+      let g0 = null;
+      if (d.bggId || (d.manuale && d.manuale.titolo)) g0 = prepareGame(d);
+      else if (d.giocoId) { g0 = find('Giochi', x => x.id === d.giocoId); if (!g0) fail('not_found'); }
+      return S.lock(() => {
+        const e = openEvent(d.id);
+        if (e.creatore_id !== u.id) fail('forbidden');
+        if (String(e.quando) < env.nowLocal()) fail('event_past');
+        if (quando !== String(e.quando) && quando < env.nowLocal()) fail('event_past');
+        const part = all('Iscrizioni').filter(i => i.evento_id === e.id);
+        if (posti < part.length) fail('seats_below_joined|' + part.length);
+        const cambiato = quando !== String(e.quando) || luogo !== e.luogo || indirizzo !== (e.indirizzo || '') || str(d.citta, 60) !== (e.citta || '');
+        if (g0) { const g = saveGame(g0); e.gioco_id = g.id; e.titolo_gioco = g.titolo; }
+        e.titolo = str(d.titolo, 100) || e.titolo_gioco; e.luogo = luogo; e.indirizzo = indirizzo; e.citta = str(d.citta, 60) || e.citta;
+        e.quando = quando; e.posti = posti; e.descrizione = str(d.descrizione, 600);
+        S.set('Eventi', e);
+        post('ev:' + e.id, u.id, '@@ev.updated|' + e.titolo, 'sys');
+        if (cambiato) {
+          const utenti = byId(all('Utenti'));
+          part.filter(i => i.utente_id !== u.id).forEach(i => { const p = utenti[i.utente_id]; if (p) env.mail(p.email, 'Tavolo modificato / Event updated', e.titolo + ': ' + e.quando.replace('T', ' ') + ' — ' + e.luogo + ', ' + e.indirizzo); });
+        }
+        return {};
       });
     }
     function openEvent(id) {
@@ -602,7 +684,7 @@
         const c = copie[p.copia_id]; if (!c) return;
         const owner = c.utente_id, mine = u.id === owner || u.id === p.richiedente_id; if (!mine) return;
         const altroId = u.id === owner ? p.richiedente_id : owner, g = giochi[c.gioco_id];
-        prestiti.push({ rif: p.id, titolo: g ? g.titolo : '?', copertina: g ? g.copertina || '' : '', dal: p.dal, al: p.al, altro: mini(utenti[altroId]), ruoloAltro: u.id === owner ? 'richiedente' : 'prestatore', fatto: !!done['prestito|' + p.id + '|' + altroId] });
+        prestiti.push({ rif: p.id, giocoId: g ? g.id : '', titolo: g ? g.titolo : '?', copertina: g ? g.copertina || '' : '', dal: p.dal, al: p.al, altro: mini(utenti[altroId]), ruoloAltro: u.id === owner ? 'richiedente' : 'prestatore', fatto: !!done['prestito|' + p.id + '|' + altroId] });
       });
       const tavoli = [];
       eventi.filter(e => pastEvent(e) && iscr.some(i => i.evento_id === e.id && i.utente_id === u.id)).sort((a, b) => (a.quando < b.quando ? 1 : -1)).forEach(e => {
@@ -704,9 +786,24 @@
       });
     }
 
+    /* ----- richieste cumulative (una sola chiamata invece di 4-5) ----- */
+    function bootstrap(u, d) {
+      const l = myLoans(u), r = reviewables(u);
+      return Object.assign({ utente: pubUser(u, true), eventi: eventsList(u, {}).eventi, inbox: inbox(u),
+        pending: l.ricevute.filter(x => x.stato === 'richiesta').length, revTodo: r.daFare + r.daConfermare }, catalogo(u));
+    }
+    function counts(u) {
+      const l = myLoans(u), r = reviewables(u);
+      return { pending: l.ricevute.filter(x => x.stato === 'richiesta').length, revTodo: r.daFare + r.daConfermare };
+    }
+    function mineAll(u) {
+      const l = myLoans(u), r = reviewables(u);
+      return { copie: myLibrary(u).copie, loans: l, rev: r, pending: l.ricevute.filter(x => x.stato === 'richiesta').length, revTodo: r.daFare + r.daConfermare };
+    }
+
     /* ----- instradamento ----- */
     function handle(d) {
-      d = d || {};
+      d = d || {}; clearMemo();
       switch (d.action) {
         case 'register': return register(d);
         case 'verifyEmail': return verifyEmail(d);
@@ -722,6 +819,10 @@
         case 'me': return { utente: pubUser(u, true) };
         case 'logout': S.lock(() => { const s = find('Sessioni', x => x.token === d.token); if (s) S.del('Sessioni', s); }); return {};
         case 'updateProfile': return updateProfile(u, d);
+        case 'bootstrap': return bootstrap(u, d);
+        case 'mineAll': return mineAll(u);
+        case 'counts': return counts(u);
+        case 'gameInfo': return gameInfo(u, d);
         case 'catalogo': return catalogo(u);
         case 'searchBgg': return searchBgg(d);
         case 'addCopy': return addCopy(u, d);
@@ -740,6 +841,7 @@
         case 'eventJoin': return eventJoin(u, d);
         case 'eventLeave': return eventLeave(u, d);
         case 'eventCancel': return eventCancel(u, d);
+        case 'eventUpdate': return eventUpdate(u, d);
         case 'eventKeys': return eventKeys(u, d);
         case 'eventConfirm': return eventConfirm(u, d);
         case 'reviewables': return reviewables(u);

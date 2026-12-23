@@ -68,10 +68,20 @@ function mkErr(code) {
   return new Error(code);
 }
 function setSession(token, user) {
-  S.token = token; S.user = user;
+  S.token = token; S.user = user; if (!token) cacheClear();
   try { token ? localStorage.setItem('ludoteca-token', token) : localStorage.removeItem('ludoteca-token'); } catch (e) { }
 }
-async function loadCatalog() { const r = await api('catalogo'); S.games = r.giochi; S.cfg = r.config; }
+async function loadCatalog() { const r = await api('catalogo'); S.games = r.giochi; S.circolo = r.prestiti; S.cfg = r.config; cacheSave(); }
+/** Aggiorna il catalogo senza far aspettare l'utente; se è in home la ridisegna. */
+function refreshCatalog() { loadCatalog().then(() => { if (S.view === 'home' && !S.q && !$('#dlg').open && document.activeElement !== $('#hq')) render(); }).catch(() => { }); }
+
+/* Copia locale di catalogo e tavoli (visibili a tutti gli iscritti): la home appare subito, poi si aggiorna. Niente chat né chiavi. */
+const CACHE_KEY = 'gameloop-cache-v1';
+function cacheSave() { try { if (!S.user) return; const u = Object.assign({}, S.user); delete u.chiavePw; localStorage.setItem(CACHE_KEY, JSON.stringify({ t: S.token, u, giochi: S.games, circolo: S.circolo, cfg: S.cfg, eventi: S.events })); } catch (e) { } }
+function cacheLoad() { try { const c = JSON.parse(localStorage.getItem(CACHE_KEY)); return c && c.t && c.t === S.token ? c : null; } catch (e) { return null; } }
+function cacheClear() { try { localStorage.removeItem(CACHE_KEY); } catch (e) { } }
+async function bootData() { applyBoot(await api('bootstrap')); cacheSave(); }
+function applyBoot(r) { S.user = r.utente; S.games = r.giochi; S.circolo = r.prestiti; S.cfg = r.config; S.events = r.eventi; S.inbox = r.inbox; S.pending = r.pending; S.revTodo = r.revTodo; }
 
 
 /* ================== COMUNI (area: Padova e dintorni) ================== */
@@ -134,24 +144,27 @@ const mapDir = q => `https://www.google.com/maps/dir/?api=1&destination=${q}`;
 /* ================== COMPONENTI ================== */
 const others = g => g.copie.filter(c => !c.mia);
 const copyFree = c => { const d = today(); return !c.occupato.some(o => (o.stato === 'confermata' || o.stato === 'ritirata') && o.dal <= d && d <= o.al); };
-const freeNow = g => others(g).some(copyFree);
-function coverUrl(c) {
+const mineOf = g => g.copie.some(c => c.mia);
+const freeOthers = g => others(g).some(copyFree);
+const freeNow = g => g.copie.some(copyFree);
+function coverUrl(c, w) {
   if (!c) return '';
-  if (c.startsWith('drive:')) return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(c.slice(6)) + '&sz=w800';
+  if (c.startsWith('drive:')) return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(c.slice(6)) + '&sz=w' + (w || 400);
   return /^(https?:\/\/|data:image\/)/.test(c) ? c : '';
 }
-function cover(g, cls = '') {
-  const src = coverUrl(g.copertina);
-  if (src) return `<div class="cover ${cls}"><img loading="lazy" src="${esc(src)}" alt="${esc(g.titolo)}"></div>`;
-  return `<div class="cover ph ${cls}" style="--h:${hue(g.titolo)}"><span>${esc(g.titolo)}</span></div>`;
+function cover(g, cls = '', w) {
+  const src = coverUrl(g.copertina, w), gm = g.id ? ` data-game="${esc(g.id)}" role="button" tabindex="0" aria-label="${esc(g.titolo)}"` : '', k = g.id ? ' clk' : '';
+  if (src) return `<div class="cover img${k} ${cls}" style="--bg:url(&quot;${esc(src)}&quot;)"${gm}><img loading="lazy" decoding="async" src="${esc(src)}" alt="${esc(g.titolo)}"></div>`;
+  return `<div class="cover ph${k} ${cls}" style="--h:${hue(g.titolo)}"${gm}><span>${esc(g.titolo)}</span></div>`;
 }
 const players = g => !g.giocatoriMin && !g.giocatoriMax ? '' : (g.giocatoriMin === g.giocatoriMax || !g.giocatoriMax ? g.giocatoriMin : `${g.giocatoriMin || 1}–${g.giocatoriMax}`) + ' ' + t('players');
-const facts = g => [players(g), g.durata && `${g.durata} min`, g.eta && `${g.eta}+`, g.anno, g.voto && `★ ${g.voto}`].filter(Boolean);
+const facts = g => [players(g), g.durata && `${g.durata} min`, g.eta && `${g.eta}+`, g.anno].filter(Boolean);
 function tile(g) {
-  const o = others(g), free = freeNow(g);
-  return `<button class="tile" data-act="game" data-id="${esc(g.id)}">${cover(g)}
+  const o = others(g), free = freeOthers(g), mine = mineOf(g);
+  const sub = !o.length ? `<span class="dot mine"></span>${t('avail.mine')}` : `<span class="dot ${free ? '' : 'busy'}"></span>${free ? t('avail.now') : t('avail.busy')}${o.length > 1 ? ' · ' + o.length + ' ' + t('copies') : ''}`;
+  return `<button class="tile" data-act="game" data-id="${esc(g.id)}">${cover(g)}${mine ? `<span class="tag">${t('tag.mine')}</span>` : ''}
     <div class="nm">${esc(g.titolo)}</div>
-    <div class="sub"><span class="dot ${free ? '' : 'busy'}"></span>${free ? t('avail.now') : t('avail.busy')}${o.length > 1 ? ' · ' + o.length + ' ' + t('copies') : ''}</div></button>`;
+    <div class="sub">${sub}</div></button>`;
 }
 const rail = (title, items, render) => !items.length ? '' :
   `<section class="rowx"><h2>${esc(title)}</h2><button class="arrow l" data-act="scroll" data-d="-1" aria-label="←">‹</button>
@@ -160,10 +173,10 @@ function evcard(e) {
   const full = e.partecipanti.length >= e.posti, dots = [];
   for (let i = 0; i < Math.min(e.posti, 8); i++) { const p = e.partecipanti[i]; dots.push(p ? `<i title="${esc(p.nome)}" style="background:hsl(${hue(p.nome)} 40% 32%)">${esc(p.nome.charAt(0).toUpperCase())}</i>` : '<i class="free">+</i>'); }
   const acts = e.io
-    ? `<button class="btn sm primary" data-act="evchat" data-id="${esc(e.id)}">${ico('chat')} ${t('ev.chat')}</button>` + (e.mio ? `<button class="btn sm danger" data-act="evcancel" data-id="${esc(e.id)}">${t('ev.cancel')}</button>` : `<button class="btn sm" data-act="evleave" data-id="${esc(e.id)}">${t('ev.leave')}</button>`)
+    ? `<button class="btn sm primary" data-act="evchat" data-id="${esc(e.id)}">${ico('chat')} ${t('ev.chat')}</button>` + (e.mio ? `<button class="btn sm" data-act="evedit" data-id="${esc(e.id)}">${ico('gear')} ${t('ev.edit')}</button><button class="btn sm danger" data-act="evcancel" data-id="${esc(e.id)}">${t('ev.cancel')}</button>` : `<button class="btn sm" data-act="evleave" data-id="${esc(e.id)}">${t('ev.leave')}</button>`)
     : `<button class="btn sm primary" data-act="evjoin" data-id="${esc(e.id)}" ${full ? 'disabled' : ''}>${full ? t('ev.full') : t('ev.join')}</button>`;
   return `<div class="evcard"><div class="evhead" style="--h:${hue(e.titoloGioco)}">${cover(e.gioco || { titolo: e.titoloGioco, copertina: '' })}
-    <div><div class="evdate">${esc(fmtDT(e.quando))}</div><h3>${esc(e.titolo)}</h3><div class="muted" style="font-size:12px">${esc(e.titoloGioco)}</div></div></div>
+    <div><div class="evdate">${esc(fmtDT(e.quando))}</div><h3>${esc(e.titolo)}</h3><div class="muted${e.gioco ? ' clk' : ''}" style="font-size:12px" ${e.gioco ? `data-game="${esc(e.gioco.id)}"` : ''}>${esc(e.titoloGioco)}</div></div></div>
     <div class="evbody"><div class="line">${ico('pin')}<span><b>${esc(e.luogo)}</b><br><small class="muted">${esc(e.indirizzo || '')}${e.citta ? ', ' + esc(comuneName(e.citta)) : ''}</small></span></div>
     ${e.indirizzo ? `<div class="chips mapbtns"><button class="btn sm" data-act="evmap" data-id="${esc(e.id)}">${ico('pin')} ${t('ev.map')}</button><a class="btn sm" target="_blank" rel="noopener" href="${mapDir(mapQ(e))}">${t('ev.dir')}</a></div>` : ''}
     <div class="line">${ico('user')}${t('ev.by', { name: ulink(e.organizzatore) })}</div>
@@ -327,7 +340,7 @@ function openUnlock() {
 
 /* ---------- home: solo tre righe ---------- */
 function catSection() {
-  const cat = S.games.filter(g => others(g).length), counts = {};
+  const cat = S.games, counts = {};
   cat.forEach(g => g.categorie.forEach(c => { counts[c] = (counts[c] || 0) + 1; }));
   const names = Object.keys(counts).sort((a, b) => counts[b] - counts[a] || a.localeCompare(b)).slice(0, 30);
   const res = S.cat ? cat.filter(g => g.categorie.includes(S.cat)).sort((a, b) => freeNow(b) - freeNow(a) || a.titolo.localeCompare(b.titolo)) : [];
@@ -335,7 +348,7 @@ function catSection() {
     <div class="catres">${S.cat ? `<p class="sect" style="margin:6px 0 12px;font-size:15px">${t('cat.in', { c: esc(catName(S.cat)) })} · ${tn('n.games', res.length)}</p><div class="grid">${res.map(tile).join('')}</div>` : `<p class="hint">${t('cat.pick')}</p>`}</div></section>`;
 }
 function viewHome(m) {
-  const cat = S.games.filter(g => others(g).length);
+  const cat = S.games;
   if (!cat.length && !S.events.length) {
     m.innerHTML = `<div class="pad"><div class="empty"><h2>${t('home.empty.t')}</h2><p>${t('home.empty.d')}</p><button class="btn primary" data-act="nav" data-v="mine">${t('home.empty.cta')}</button></div></div>`; return;
   }
@@ -348,7 +361,36 @@ function viewHome(m) {
   const rNow = rail(t('row.now'), now, tile) || `<section class="rowx"><h2>${t('row.now')}</h2><p class="hint" style="padding:0 4%">${t('row.now.none')}</p></section>`;
   const rEv = rail(t('row.events'), S.events.slice(0, 10), evcard) || `<section class="rowx"><h2>${t('row.events')}</h2><p class="hint" style="padding:0 4%">${t('row.events.none')}</p><p style="padding:0 4%"><button class="btn sm primary" data-act="evnew">${ico('plus')} ${t('row.events.cta')}</button></p></section>`;
   const dd = CFG.DESCRIZIONE, desc = (dd && typeof dd === 'object' ? dd[LANG] || dd.it : dd) || t('home.head.default');
-  m.innerHTML = `<section class="homehead"><h1>${esc(CFG.NOME)}</h1><p>${esc(desc)}</p></section>` + hero + `<div class="rows top2">${rNow}${catSection()}${rEv}</div>`;
+  const hs = `<div class="homesearch"><div class="hsbox">${ico('search')}<input id="hq" type="search" placeholder="${t('hs.ph')}" aria-label="${t('hs.label')}" autocomplete="off" enterkeyhint="search"><div id="hres" class="hres hide"></div></div></div>`;
+  m.innerHTML = `<section class="homehead"><h1>${esc(CFG.NOME)}</h1><p>${esc(desc)}</p></section>` + hs + hero + `<div class="rows top2">${rNow}${catSection()}${rEv}</div>` + circoloBox();
+  bindHomeSearch();
+}
+function circoloRow(p) {
+  const st = p.stato === 'restituita' ? ['none', t('st.restituita')] : p.tardivo ? ['busy', t('st.late')] : p.stato === 'ritirata' ? ['busy', t('st.ritirata')] : ['ok', t('st.confermata')];
+  const when = `${fmtD(p.dal)} → ${fmtD(p.al)}`;
+  return `<div class="crow${p.mio ? ' mio' : ''}">${cover(p.gioco)}<div class="cinfo"><b class="${p.gioco.id ? 'clk' : ''}" ${p.gioco.id ? `data-game="${esc(p.gioco.id)}"` : ''}>${esc(p.gioco.titolo)}</b>
+    <small class="muted">${ulink(p.prestatore)} → ${ulink(p.richiedente)}${p.mio ? ` · <span class="mee-you">${t('cir.you')}</span>` : ''}</small><small class="muted">${when}</small></div><span class="chip ${st[0]}">${esc(st[1])}</span></div>`;
+}
+function circoloBox() {
+  const c = S.circolo || { inCorso: [], conclusi: [] };
+  return `<section class="circolo" aria-labelledby="cirh"><div class="chead"><h2 id="cirh">${t('cir.title')}</h2><p class="muted">${t('cir.sub')}</p></div><div class="ccols">
+    <div><div class="sect">${t('cir.now')} · ${c.inCorso.length}</div>${c.inCorso.length ? c.inCorso.map(circoloRow).join('') : `<p class="hint" style="min-height:0">${t('cir.none')}</p>`}</div>
+    <div><div class="sect">${t('cir.done')} · ${c.conclusi.length}</div>${c.conclusi.length ? c.conclusi.map(circoloRow).join('') : `<p class="hint" style="min-height:0">${t('cir.none2')}</p>`}</div></div></section>`;
+}
+const hit = g => { const [c, l] = gameStatus(g.copie); return `<button type="button" class="hit" data-game="${esc(g.id)}">${cover(Object.assign({}, g, { id: '' }))}<span class="hi"><b>${esc(g.titolo)}</b><small class="muted">${esc([g.anno, players(g)].filter(Boolean).join(' · '))}</small></span><span class="chip ${c}">${esc(l)}</span></button>`; };
+function bindHomeSearch() {
+  const hq = $('#hq'), hres = $('#hres'); if (!hq) return;
+  const run = () => {
+    const q = norm(hq.value); if (!q) { hres.classList.add('hide'); hres.innerHTML = ''; return; }
+    const res = S.games.map(g => ({ g, n: norm(g.titolo) })).filter(x => x.n.includes(q)).sort((a, b) => (b.n.startsWith(q) - a.n.startsWith(q)) || a.n.localeCompare(b.n)).slice(0, 8).map(x => x.g);
+    hres.innerHTML = res.length ? res.map(hit).join('') : `<p class="hint" style="padding:12px 14px;min-height:0;margin:0">${t('hs.none')}</p>`;
+    hres.classList.remove('hide');
+  };
+  hq.oninput = run; hq.onfocus = run;
+  hq.onkeydown = e => {
+    if (e.key === 'Enter') { e.preventDefault(); const f = $('.hit', hres); if (f) { hres.classList.add('hide'); openGame(f.dataset.game); } }
+    if (e.key === 'Escape') { hq.value = ''; run(); hq.blur(); }
+  };
 }
 function billboard(g) {
   const src = coverUrl(g.copertina), free = freeNow(g);
@@ -356,45 +398,54 @@ function billboard(g) {
   return `<section class="billboard"><div class="bg" style="${bg}"></div><div class="art">${cover(g)}</div>
     <div class="txt"><span class="kicker">${t('hero.kicker')}</span><h1>${esc(g.titolo)}</h1>
     <div class="chips" style="margin-bottom:12px">${facts(g).map(x => `<span class="chip">${esc(x)}</span>`).join('')}<span class="chip ${free ? 'ok' : 'busy'}">${free ? t('avail.now') : t('avail.busy')}</span></div>
-    ${g.descrizione ? `<p>${esc(g.descrizione)}</p>` : ''}
     <div class="cta"><button class="btn light" data-act="game" data-id="${esc(g.id)}">${t('hero.borrow')}</button>
     <button class="btn" data-act="game" data-id="${esc(g.id)}">${t('hero.details')}</button></div></div></section>`;
 }
 
 /* ---------- ricerca ---------- */
 function viewSearch(m) {
-  const q = norm(S.q), res = S.games.filter(g => others(g).length && (norm(g.titolo).includes(q) || g.categorie.some(c => norm(c).includes(q)) || others(g).some(c => norm(c.proprietario.nome + ' ' + c.proprietario.citta).includes(q))));
+  const q = norm(S.q), res = S.games.filter(g => norm(g.titolo).includes(q) || g.categorie.some(c => norm(c).includes(q) || norm(catName(c)).includes(q)) || others(g).some(c => norm(c.proprietario.nome + ' ' + c.proprietario.citta).includes(q)));
   m.innerHTML = `<div class="pad"><h1 class="ph1">${t('search.results', { q: esc(S.q) })}</h1><p class="lead">${tn('n.games', res.length)}</p>
     <div class="grid">${res.map(tile).join('') || `<div class="empty">${t('search.none')}</div>`}</div></div>`;
 }
 
-/* ---------- dettaglio gioco e richiesta di prestito ---------- */
-function openGame(id) {
-  const g = S.games.find(x => x.id === id); if (!g) return;
-  const d = today(), mine = g.copie.filter(c => c.mia), oth = others(g);
-  const dlg = $('#dlg'); dlg.className = '';
-  dlg.innerHTML = `<div class="dlg"><button class="x" data-act="close" aria-label="${t('close')}">×</button><div class="gd"><div>${cover(g)}</div><div>
-    <h2>${esc(g.titolo)}</h2><div class="facts">${facts(g).map(x => `<span>${esc(x)}</span>`).join('')}</div>
-    ${g.categorie.length ? `<div class="chips" style="margin-bottom:12px">${g.categorie.map(c => `<span class="chip">${esc(c)}</span>`).join('')}</div>` : ''}
-    ${g.descrizione ? `<p class="desc">${esc(g.descrizione)}</p>` : ''}
-    <div class="chips" style="margin-bottom:6px"><button class="btn sm" data-act="evnew" data-id="${esc(g.id)}">${ico('cal')} ${t('game.table')}</button></div>
-    ${mine.length ? `<p class="hint">${t('game.yours')}</p>` : ''}
-    <div class="sect" style="margin-top:18px">${t('game.owners')}</div>
-    ${oth.map(c => {
-      const busy = c.occupato.filter(o => o.stato !== 'richiesta' || true).sort((a, b) => (a.dal < b.dal ? -1 : 1)), free = copyFree(c);
-      return `<div class="owner"><div class="top"><div class="grow"><b>${ulink(c.proprietario)}</b>
-        <div class="muted" style="font-size:13px">${c.proprietario.citta ? esc(c.proprietario.citta) : ''}${c.note ? ' · ' + esc(c.note) : ''}</div></div>
-        <span class="chip ${free ? 'ok' : 'busy'}">${free ? t('avail.now') : t('avail.busy')}</span>
-        <button class="btn sm" data-act="dm" data-u="${esc(c.proprietario.id)}">${ico('chat')} ${t('game.write')}</button>
-        <button class="btn sm primary" data-act="reqopen" data-id="${esc(c.id)}">${t('game.request')}</button></div>
-        ${busy.length ? `<div class="chips" style="margin-top:8px">${busy.map(o => `<span class="chip busy">${fmtD(o.dal)} → ${fmtD(o.al)}</span>`).join('')}</div>` : ''}
-        <form class="hide" data-copy="${esc(c.id)}"><div class="row2"><div class="field"><label>${t('loan.from')}</label><input type="date" name="dal" min="${d}" required></div>
-          <div class="field"><label>${t('loan.to')}</label><input type="date" name="al" min="${d}" required></div></div>
-          <div class="field"><label>${t('loan.note')}</label><input name="nt" maxlength="300" placeholder="${t('loan.note.ph')}"></div>
-          <div class="hint" data-sum>${t('loan.max', { n: S.cfg.maxGiorni })}</div><button class="btn primary" disabled>${t('loan.send')}</button></form></div>`;
-    }).join('')}
+/* ---------- scheda gioco (si apre da ovunque: copertina o titolo) e richiesta di prestito ---------- */
+const INFO = {};
+const bggLink = g => g.bggId ? `https://boardgamegeek.com/boardgame/${encodeURIComponent(g.bggId)}` : '';
+function gameStatus(copie) {
+  const oth = copie.filter(c => !c.mia);
+  if (oth.length) return oth.some(copyFree) ? ['ok', t('avail.now')] : ['busy', t('avail.busy')];
+  return copie.some(c => c.mia) ? ['mine', t('avail.mine')] : ['none', t('game.nobody')];
+}
+function gameHTML(g, copie, info) {
+  const d = today(), oth = copie.filter(c => !c.mia), mine = copie.filter(c => c.mia), [sc, st] = gameStatus(copie);
+  const desc = info ? (info.gioco.descrizione ? esc(info.gioco.descrizione) : t('game.nodesc')) : t('game.loading');
+  const rate = g.voto ? `<div class="rate"><span class="star">★</span><b>${Number(g.voto).toFixed(1)}</b><span class="muted">/10 · ${t('game.rating')}</span></div>` : (g.bggId ? `<div class="rate muted">${t('game.rating.none')}</div>` : '');
+  const row = c => {
+    const busy = c.occupato.slice().sort((a, b) => (a.dal < b.dal ? -1 : 1)), free = copyFree(c);
+    return `<div class="owner"><div class="top"><div class="grow"><b>${c.mia ? esc(S.user.nome) + ' · ' + t('avail.mine') : ulink(c.proprietario)}</b>
+      <div class="muted" style="font-size:13px">${c.proprietario.citta ? esc(c.proprietario.citta) : ''}${c.note ? ' · ' + esc(c.note) : ''}</div></div>
+      <span class="chip ${free ? 'ok' : 'busy'}">${free ? t('avail.now') : t('avail.busy')}</span>
+      ${c.mia ? '' : `<button class="btn sm" data-act="dm" data-u="${esc(c.proprietario.id)}">${ico('chat')} ${t('game.write')}</button>
+      <button class="btn sm primary" data-act="reqopen" data-id="${esc(c.id)}">${t('game.request')}</button>`}</div>
+      ${busy.length ? `<div class="chips" style="margin-top:8px">${busy.map(o => `<span class="chip busy">${fmtD(o.dal)} → ${fmtD(o.al)}</span>`).join('')}</div>` : ''}
+      ${c.mia ? `<p class="hint" style="margin:6px 0 0;min-height:0">${t('game.ownercopy')}</p>` : `<form class="hide" data-copy="${esc(c.id)}"><div class="row2"><div class="field"><label>${t('loan.from')}</label><input type="date" name="dal" min="${d}" required></div>
+        <div class="field"><label>${t('loan.to')}</label><input type="date" name="al" min="${d}" required></div></div>
+        <div class="field"><label>${t('loan.note')}</label><input name="nt" maxlength="300" placeholder="${t('loan.note.ph')}"></div>
+        <div class="hint" data-sum>${t('loan.max', { n: S.cfg.maxGiorni })}</div><button class="btn primary" disabled>${t('loan.send')}</button></form>`}</div>`;
+  };
+  return `<div class="dlg"><button class="x" data-act="close" aria-label="${t('close')}">×</button><div class="gd"><div>${cover(Object.assign({}, g, { id: '' }), '', 800)}
+    ${bggLink(g) ? `<a class="bgglink" target="_blank" rel="noopener" href="${esc(bggLink(g))}">${t('game.bgg')} ↗</a>` : ''}</div><div>
+    <h2>${esc(g.titolo)}</h2>${rate}<div class="facts">${facts(g).map(x => `<span>${esc(x)}</span>`).join('')}</div>
+    ${g.categorie.length ? `<div class="chips" style="margin-bottom:12px">${g.categorie.map(c => `<span class="chip">${esc(catName(c))}</span>`).join('')}</div>` : ''}
+    <p class="desc" id="gdesc">${desc}</p><p class="hint" id="gnote" style="margin:-8px 0 12px;min-height:0">${info && info.gioco.tradotta && LANG === 'it' ? t('game.translated') : ''}</p>
+    <div class="chips" style="margin-bottom:6px"><span class="chip ${sc}" title="${t('game.status')}">${esc(st)}</span><button class="btn sm" data-act="evnew" data-id="${esc(g.id)}">${ico('cal')} ${t('game.table')}</button></div>
+    <p class="hint" id="gpriv" style="min-height:0">${info && info.miaPrivata ? t('game.private') : ''}</p>
+    ${copie.length ? `<div class="sect" style="margin-top:14px">${t('game.owners')}</div>${oth.concat(mine).map(row).join('')}` : ''}
   </div></div></div>`;
-  dlg.showModal();
+}
+function bindLoanForms(dlg, oth) {
+  const d = today();
   $$('form[data-copy]', dlg).forEach(f => {
     const c = oth.find(x => x.id === f.dataset.copy), dal = f.dal, al = f.al, sum = $('[data-sum]', f), btn = $('button', f);
     const check = () => {
@@ -409,16 +460,32 @@ function openGame(id) {
     al.onchange = check;
     f.onsubmit = async e => {
       e.preventDefault(); btn.disabled = true;
-      try { const r = await api('requestLoan', { copiaId: c.id, dal: dal.value, al: al.value }); const nt = f.nt.value.trim(); if (nt) { try { await api('chatSend', { canale: r.canale, testo: await encryptFor(r.canale, nt) }); } catch (x) { } } dlg.close(); toast(t('loan.sent')); await loadCatalog(); openChat(r.canale); }
+      try { const r = await api('requestLoan', { copiaId: c.id, dal: dal.value, al: al.value }); const nt = f.nt.value.trim(); if (nt) { try { await api('chatSend', { canale: r.canale, testo: await encryptFor(r.canale, nt) }); } catch (x) { } } dlg.close(); toast(t('loan.sent')); refreshCatalog(); openChat(r.canale); }
       catch (err) { fail(err); btn.disabled = false; }
     };
   });
+}
+async function openGame(id) {
+  const dlg = $('#dlg'); dlg.className = ''; dlg.dataset.g = id; $('#hres') && $('#hres').classList.add('hide');
+  const known = S.games.find(x => x.id === id), key = id + '|' + LANG, cached = INFO[key];
+  if (known) { dlg.innerHTML = gameHTML(known, known.copie, cached || null); bindLoanForms(dlg, others(known)); }
+  else dlg.innerHTML = `<div class="dlg"><button class="x" data-act="close" aria-label="${t('close')}">×</button><p class="hint" style="padding:30px 0">${t('game.loading')}</p></div>`;
+  if (!dlg.open) dlg.showModal();
+  if (cached && known) return;
+  try {
+    const r = cached || await api('gameInfo', { id, lang: LANG }); INFO[key] = r;
+    if (!dlg.open || dlg.dataset.g !== id) return;
+    if (known) {
+      $('#gdesc').textContent = r.gioco.descrizione || t('game.nodesc');
+      $('#gnote').textContent = r.gioco.tradotta && LANG === 'it' ? t('game.translated') : ''; $('#gpriv').textContent = r.miaPrivata ? t('game.private') : '';
+    } else { dlg.innerHTML = gameHTML(r.gioco, r.copie, r); bindLoanForms(dlg, r.copie.filter(c => !c.mia)); }
+  } catch (err) { if (dlg.open && dlg.dataset.g === id) { if (known) $('#gdesc').textContent = t('game.nodesc'); else dlg.close(); } fail(err); }
 }
 
 /* ---------- la mia ludoteca ---------- */
 async function viewMine(m) {
   m.innerHTML = `<div class="pad"><h1 class="ph1">${t('nav.mine')}</h1><p class="lead">${t('mine.lead')}</p></div>`;
-  try { const [a, b, r] = await Promise.all([api('myLibrary'), api('myLoans'), api('reviewables')]); S.lib = a.copie; S.loans = b; S.rev = r; S.revTodo = r.daFare + r.daConfermare; S.pending = b.ricevute.filter(l => l.stato === 'richiesta').length; renderNav(); }
+  try { const r = await api('mineAll'); S.lib = r.copie; S.loans = r.loans; S.rev = r.rev; S.revTodo = r.revTodo; S.pending = r.pending; renderNav(); }
   catch (e) { return fail(e); }
   if (S.view !== 'mine') return;
   const tabs = [['ludoteca', t('mine.tab.lib') + ` (${S.lib.length})`], ['prestiti', t('mine.tab.loans') + (S.pending ? ` · ${S.pending}` : '')], ['recensioni', t('mine.tab.rev') + (S.revTodo ? ` · ${S.revTodo}` : '')]];
@@ -426,7 +493,7 @@ async function viewMine(m) {
     <div class="tabs" style="max-width:520px">${tabs.map(([k, l]) => `<button data-act="tab" data-t="${k}" aria-selected="${S.tab === k}">${l}</button>`).join('')}</div>
     ${S.tab === 'ludoteca' ? `<div class="grid"><button class="add" data-act="addgame"><div>${ico('plus')}${t('mine.add')}</div></button>
       ${S.lib.map(c => `<div class="tile mine">${cover(c.gioco)}${c.prestito ? `<span class="tag">${t('mine.lent', { name: esc(c.prestito.con.nome) })}</span>` : ''}
-        <div class="nm">${esc(c.gioco.titolo)}</div><div class="ctl"><label class="switch"><input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" ${c.stato === 'prestito' ? 'checked' : ''}>${t('mine.lendable')}</label>
+        <div class="nm clk" data-game="${esc(c.gioco.id)}">${esc(c.gioco.titolo)}</div><div class="ctl"><label class="switch"><input type="checkbox" data-act="toggle" data-id="${esc(c.id)}" ${c.stato === 'prestito' ? 'checked' : ''}>${t('mine.lendable')}</label>
         <button class="rm" data-act="rmcopy" data-id="${esc(c.id)}">${t('mine.remove')}</button></div></div>`).join('')}</div>
       ${S.lib.length ? '' : `<div class="empty">${t('mine.empty')}</div>`}`
     : S.tab === 'recensioni' ? reviewsTab()
@@ -441,7 +508,7 @@ function loanRow(l, role) {
     if (l.stato === 'ritirata') a.push(['return', 'primary']);
   } else if (l.stato === 'richiesta' || l.stato === 'confermata') a.push(['cancel', 'danger']);
   const cls = l.stato === 'richiesta' ? 'wait' : ['restituita', 'rifiutata', 'annullata'].includes(l.stato) ? '' : 'ok';
-  return `<div class="item">${cover(l.gioco)}<div><h3>${esc(l.gioco.titolo)} <span class="chip ${cls}">${t('st.' + l.stato)}</span>${l.tardivo ? ` <span class="chip busy">${t('st.late')}</span>` : ''}</h3>
+  return `<div class="item">${cover(l.gioco)}<div><h3><span class="${l.gioco.id ? 'clk' : ''}" ${l.gioco.id ? `data-game="${esc(l.gioco.id)}"` : ''}>${esc(l.gioco.titolo)}</span> <span class="chip ${cls}">${t('st.' + l.stato)}</span>${l.tardivo ? ` <span class="chip busy">${t('st.late')}</span>` : ''}</h3>
     <div class="muted" style="font-size:13px">${fmtD(l.dal)} → ${fmtD(l.al)} · ${ulink(l.altro)}${l.altro.citta ? ' (' + esc(l.altro.citta) + ')' : ''}</div></div>
     <div class="acts">${a.map(([k, c]) => `<button class="btn sm ${c}" data-act="loan" data-a="${k}" data-id="${esc(l.id)}">${t('act.' + k)}</button>`).join('')}
     <button class="btn sm" data-act="dm" data-u="${esc(l.altro.id)}">${ico('chat')}</button></div></div>`;
@@ -483,7 +550,7 @@ function openAddGame() {
       const stato = f.len.checked ? 'prestito' : 'privato';
       try {
         await api('addCopy', manual ? { stato, manuale: { titolo: f.titolo.value, giocatoriMin: f.gmin.value, giocatoriMax: f.gmax.value, durata: f.du.value, eta: f.eta.value, categoria: f.cat.value } } : { stato, bggId: sel.bggId });
-        dlg.close(); toast(t('add.done')); await loadCatalog(); if (S.view === 'mine') viewMine($('#main'));
+        dlg.close(); toast(t('add.done')); refreshCatalog(); if (S.view === 'mine') viewMine($('#main'));
       } catch (err) { fail(err); b.disabled = false; b.textContent = t('add.btn'); }
     };
   };
@@ -504,32 +571,41 @@ async function viewEvents(m) {
   const draw = () => { const l = list(); $('#evg').innerHTML = l.map(evcard).join('') || `<div class="empty">${t('ev.none')}</div>`; };
   $('#evc').onchange = e => { S.evCity = e.target.value; draw(); }; draw();
 }
-function openEventForm(game) {
-  const dlg = $('#dlg'); dlg.className = ''; let sel = game ? { giocoId: game.id, titolo: game.titolo } : null, free = '';
-  dlg.innerHTML = `<div class="dlg"><button class="x" data-act="close" aria-label="${t('close')}">×</button><h2 style="margin-bottom:16px">${t('ev.form.title')}</h2><form id="ef">
-    ${game ? `<p class="hint">${t('ev.form.game')}: <b>${esc(game.titolo)}</b></p>` : pickerHTML()}
-    <div class="field"><label>${t('ev.form.name')}</label><input name="titolo" maxlength="100" placeholder="${t('ev.form.name.ph')}"></div>
-    <div class="row2"><div class="field"><label>${t('ev.place.name')}</label><input name="luogo" required maxlength="120" placeholder="${t('ev.form.place.ph')}"></div>
-    <div class="field"><label>${t('f.comune')}</label>${comuneSelect('citta', S.user.citta)}</div></div>
-    <div class="field"><label>${t('ev.form.address')}</label><input name="indirizzo" required minlength="5" maxlength="160" placeholder="${t('ev.form.address.ph')}" autocomplete="off"></div>
+function openEventForm(game, ev) {
+  const edit = !!ev, dlg = $('#dlg'); dlg.className = ''; delete dlg.dataset.g;
+  let sel = game ? { giocoId: game.id, titolo: game.titolo } : null, free = '';
+  const v = k => edit ? esc(ev[k] || '') : '', minSeats = edit ? Math.max(1, ev.partecipanti.length) : 1;
+  const gameBlock = edit ? `<p class="hint">${t('ev.form.game')}: <b>${esc(ev.titoloGioco)}</b> · <button type="button" class="linkbtn" id="evchg">${t('ev.change.game')}</button></p><div id="gpick" class="hide">${pickerHTML()}</div>`
+    : game ? `<p class="hint">${t('ev.form.game')}: <b>${esc(game.titolo)}</b></p>` : pickerHTML();
+  dlg.innerHTML = `<div class="dlg"><button class="x" data-act="close" aria-label="${t('close')}">×</button><h2 style="margin-bottom:16px">${edit ? t('ev.edit.title') : t('ev.form.title')}</h2><form id="ef">
+    ${gameBlock}
+    <div class="field"><label>${t('ev.form.name')}</label><input name="titolo" maxlength="100" placeholder="${t('ev.form.name.ph')}" value="${v('titolo')}"></div>
+    <div class="row2"><div class="field"><label>${t('ev.place.name')}</label><input name="luogo" required maxlength="120" placeholder="${t('ev.form.place.ph')}" value="${v('luogo')}"></div>
+    <div class="field"><label>${t('f.comune')}</label>${comuneSelect('citta', edit ? ev.citta : S.user.citta)}</div></div>
+    <div class="field"><label>${t('ev.form.address')}</label><input name="indirizzo" required minlength="5" maxlength="160" placeholder="${t('ev.form.address.ph')}" autocomplete="off" value="${v('indirizzo')}"></div>
     <div class="mapprev" id="mapprev"><p class="hint">${t('ev.map.none')}</p></div><p class="hint">${t('ev.map.hint')}</p>
-    <div class="row3"><div class="field"><label>${t('ev.form.date')}</label><input type="date" name="data" min="${today()}" required></div>
-    <div class="field"><label>${t('ev.form.time')}</label><input type="time" name="ora" required value="21:00"></div>
-    <div class="field"><label>${t('ev.form.seats')}</label><input type="number" name="posti" min="2" max="30" value="4" required></div></div>
-    <div class="field"><label>${t('ev.form.desc')}</label><textarea name="descrizione" rows="2" maxlength="600"></textarea></div>
-    <p class="hint">${t('ev.form.note')}</p><button class="btn primary" id="es">${t('ev.form.create')}</button></form></div>`;
+    <div class="row3"><div class="field"><label>${t('ev.form.date')}</label><input type="date" name="data" min="${today()}" required value="${edit ? esc(ev.quando.slice(0, 10)) : ''}"></div>
+    <div class="field"><label>${t('ev.form.time')}</label><input type="time" name="ora" required value="${edit ? esc(ev.quando.slice(11, 16)) : '21:00'}"></div>
+    <div class="field"><label>${t('ev.form.seats')}</label><input type="number" name="posti" min="${minSeats}" max="20" value="${edit ? ev.posti : 4}" required></div></div>
+    <div class="field"><label>${t('ev.form.desc')}</label><textarea name="descrizione" rows="2" maxlength="600">${v('descrizione')}</textarea></div>
+    ${edit ? '' : `<p class="hint">${t('ev.form.note')}</p>`}<button class="btn primary" id="es">${edit ? t('ev.save') : t('ev.form.create')}</button></form></div>`;
   dlg.showModal();
   if (!game) bindPicker(dlg, (s, q) => { sel = s ? { bggId: s.bggId, titolo: s.titolo } : null; free = q; });
   const ef = $('#ef'); let mt;
+  if (edit) $('#evchg').onclick = () => { $('#gpick').classList.toggle('hide'); };
   const upd = () => { clearTimeout(mt); mt = setTimeout(() => { const ind = ef.indirizzo.value.trim(); $('#mapprev').innerHTML = ind.length >= 5 ? `<iframe loading="lazy" title="map" referrerpolicy="no-referrer-when-downgrade" src="${mapEmbed(mapQ({ indirizzo: ind, citta: ef.citta.value }))}"></iframe>` : `<p class="hint">${t('ev.map.none')}</p>`; }, 600); };
-  ef.indirizzo.oninput = upd; ef.citta.onchange = upd;
+  ef.indirizzo.oninput = upd; ef.citta.onchange = upd; if (edit) upd();
   $('#ef').onsubmit = async e => {
     e.preventDefault(); const f = e.target, b = $('#es'); b.disabled = true;
-    const g = sel ? (sel.bggId ? { bggId: sel.bggId } : { giocoId: sel.giocoId }) : { titoloGioco: free };
+    const g = sel ? (sel.bggId ? { bggId: sel.bggId } : { giocoId: sel.giocoId }) : (edit ? {} : { titoloGioco: free });
+    const campi = { titolo: f.titolo.value, luogo: f.luogo.value, indirizzo: f.indirizzo.value, citta: f.citta.value, quando: f.data.value + 'T' + f.ora.value, posti: f.posti.value, descrizione: f.descrizione.value };
     try {
+      if (edit) {
+        await api('eventUpdate', Object.assign({ id: ev.id }, campi, g)); await loadEvents(); cacheSave(); dlg.close(); toast(t('ev.updated')); return render();
+      }
       if (!K.priv) { b.disabled = false; return openUnlock(); }
       const ek = await LudCrypto.newEventKey(), chiave = await LudCrypto.wrapEventKey(ek, K.priv, S.user.pubkey);
-      const r = await api('eventCreate', Object.assign({ titolo: f.titolo.value, luogo: f.luogo.value, indirizzo: f.indirizzo.value, citta: f.citta.value, quando: f.data.value + 'T' + f.ora.value, posti: f.posti.value, descrizione: f.descrizione.value, chiave }, g));
+      const r = await api('eventCreate', Object.assign(campi, { chiave }, g));
       K.ev[r.id] = ek; dlg.close(); toast(t('ev.created')); S.evScope = 'all'; go('events');
     } catch (err) { fail(err); b.disabled = false; }
   };
@@ -648,7 +724,7 @@ function startPolling() {
   clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
     if (document.hidden || !S.user) return; pollN++; refreshBadges();
-    if (pollN % 4 === 0) { try { const l = await api('myLoans'); S.pending = l.ricevute.filter(x => x.stato === 'richiesta').length; const r = await api('reviewables'); S.revTodo = r.daFare + r.daConfermare; renderNav(); } catch (e) { } }
+    if (pollN % 4 === 0) { try { const c = await api('counts'); S.pending = c.pending; S.revTodo = c.revTodo; renderNav(); } catch (e) { } }
   }, 15000);
 }
 
@@ -657,7 +733,7 @@ function startPolling() {
 const roleS = r => t('role.' + r + '.s');
 function reviewsTab() {
   const R = S.rev, none = `<p class="muted" style="padding:12px 0">${t('rev.none')}</p>`;
-  const swaps = R.prestiti.map(p => `<div class="item">${cover({ titolo: p.titolo, copertina: p.copertina })}<div><h3>${esc(p.titolo)}</h3>
+  const swaps = R.prestiti.map(p => `<div class="item">${cover({ id: p.giocoId, titolo: p.titolo, copertina: p.copertina })}<div><h3>${esc(p.titolo)}</h3>
     <div class="muted" style="font-size:13px">${fmtD(p.dal)} → ${fmtD(p.al)} · ${ulink(p.altro)} (${roleS(p.ruoloAltro)})</div></div>
     <div class="acts">${p.fatto ? `<span class="chip ok">${t('rev.done')}</span>` : `<button class="btn sm primary" data-act="review" data-tipo="prestito" data-rif="${esc(p.rif)}" data-u="${esc(p.altro.id)}" data-n="${esc(p.altro.nome)}" data-r="${p.ruoloAltro}" data-ti="${esc(p.titolo)}">${ico('star')} ${t('rev.write')}</button>`}</div></div>`).join('');
   const tabs = R.tavoli.map(e => `<div class="item col"><div class="row" style="display:flex;gap:12px;align-items:center;width:100%"><div style="flex:1"><h3>${esc(e.titolo)}</h3><div class="muted" style="font-size:13px">${esc(fmtDT(e.quando))} · ${esc(e.luogo)}</div></div>
@@ -775,6 +851,9 @@ document.addEventListener('click', async e => {
   const dlg = $('#dlg');
   if (e.target === dlg) return dlg.close();
   if (!e.target.closest('#menu,#avatar')) $('#menu').classList.add('hide');
+  if (!e.target.closest('.hsbox')) { const hr = $('#hres'); if (hr) hr.classList.add('hide'); }
+  const gm = e.target.closest('[data-game]');   // copertina o titolo di un gioco, in qualunque pagina: apre la scheda
+  if (gm && !e.target.closest('[data-act]:not([data-act=game]),a,input,label')) return openGame(gm.dataset.game);
   const el = e.target.closest('[data-act]'); if (!el) return; const d = el.dataset;
   switch (d.act) {
     case 'nav': if (dlg.open) dlg.close(); return go(d.v);
@@ -808,29 +887,43 @@ document.addEventListener('click', async e => {
     case 'demologin': try { await doLogin(d.e, 'demo1234'); } catch (err) { fail(err); } return;
     case 'tab': S.tab = d.t; return viewMine($('#main'));
     case 'addgame': return openAddGame();
-    case 'rmcopy': if (!confirm(t('mine.remove.q'))) return; try { await api('removeCopy', { id: d.id }); await loadCatalog(); viewMine($('#main')); } catch (err) { fail(err); } return;
-    case 'loan': try { await api('loanAction', { id: d.id, azione: d.a }); toast(t('loan.updated')); await loadCatalog(); viewMine($('#main')); } catch (err) { fail(err); } return;
+    case 'rmcopy': if (!confirm(t('mine.remove.q'))) return; try { await api('removeCopy', { id: d.id }); refreshCatalog(); viewMine($('#main')); } catch (err) { fail(err); } return;
+    case 'loan': try { await api('loanAction', { id: d.id, azione: d.a }); toast(t('loan.updated')); refreshCatalog(); viewMine($('#main')); } catch (err) { fail(err); } return;
     case 'evscope': S.evScope = d.s; return viewEvents($('#main'));
     case 'evnew': { const g = d.id ? S.games.find(x => x.id === d.id) : null; if (dlg.open) dlg.close(); return openEventForm(g); }
     case 'evchat': return openEventChat(d.id);
+    case 'evedit': { const ev = S.events.find(x => x.id === d.id); if (ev) openEventForm(null, ev); return; }
     case 'evjoin': case 'evleave': case 'evcancel': return evAction(d.act, d.id);
   }
 });
 document.addEventListener('change', async e => {
   if (e.target.id === 'rack') { $('#rgo').disabled = !e.target.checked; return; }
   const el = e.target.closest('[data-act=toggle]'); if (!el) return;
-  try { await api('setCopy', { id: el.dataset.id, stato: el.checked ? 'prestito' : 'privato' }); await loadCatalog(); toast(t(el.checked ? 'mine.now.lend' : 'mine.now.private')); }
+  try { await api('setCopy', { id: el.dataset.id, stato: el.checked ? 'prestito' : 'privato' }); refreshCatalog(); toast(t(el.checked ? 'mine.now.lend' : 'mine.now.private')); }
   catch (err) { el.checked = !el.checked; fail(err); }
 });
-$('#dlg').addEventListener('close', () => { if ($('#dlg').className === 'chatdlg') unmountChat(); });
+$('#dlg').addEventListener('close', () => { delete $('#dlg').dataset.g; if ($('#dlg').className === 'chatdlg') unmountChat(); });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches && e.target.matches('.cover.clk')) openGame(e.target.dataset.game); });
 let qTimer; $('#q').addEventListener('input', e => { clearTimeout(qTimer); qTimer = setTimeout(() => { S.q = e.target.value; render(); }, 200); });
 $('#q').addEventListener('keydown', e => { if (e.key === 'Escape') { e.target.value = ''; S.q = ''; $('#search').classList.remove('open'); render(); } });
 window.addEventListener('scroll', () => $('#nav').classList.toggle('solid', window.scrollY > 20), { passive: true });
 
 /* ================== AVVIO ================== */
-async function bootData() { await Promise.all([loadCatalog(), loadEvents(), refreshBadges()]); try { const l = await api('myLoans'); S.pending = l.ricevute.filter(x => x.stato === 'richiesta').length; const r = await api('reviewables'); S.revTodo = r.daFare + r.daConfermare; } catch (e) { } renderNav(); }
 (async function boot() {
   document.documentElement.lang = LANG; render();
-  if (S.token) { try { S.user = (await api('me')).utente; await restoreKey(); await bootData(); startPolling(); S.loading = false; render(); if (!K.priv) openUnlock(); return; } catch (e) { setSession(null, null); } }
+  if (S.token) {
+    const c = cacheLoad();
+    if (c) { S.user = c.u; S.games = c.giochi; S.circolo = c.circolo; S.cfg = c.cfg; S.events = c.eventi; S.loading = false; render(); }   // la home compare subito
+    try {
+      const [r] = await Promise.all([api('bootstrap'), restoreKey()]);
+      applyBoot(r); cacheSave(); startPolling(); S.loading = false;
+      const typing = document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
+      if (!typing && (S.view === 'home' || S.view === 'events')) render(); else renderNav();
+      if (!K.priv) openUnlock(); serveKeys(); return;
+    } catch (e) {
+      if (c && e.message !== 'session_expired') { startPolling(); toast(errText(e), true); return; }   // rete assente: resto sulla copia locale
+      setSession(null, null);
+    }
+  }
   S.loading = false; render();
 })();
